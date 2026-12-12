@@ -1,0 +1,27 @@
+version: '3.8'
+
+services:
+  scheduler:
+    build: .
+    container_name: global_insider_scheduler
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      # Shared root-level data, models, and price cache (used by all strategies)
+      - ./data:/app/data
+      - ./models:/app/models
+      # Per-strategy report directories
+      - ./insider_trade_us/reports:/app/insider_trade_us/reports
+      - ./insider_trade_br/reports:/app/insider_trade_br/reports
+      - ./insider_trade_uk/reports:/app/insider_trade_uk/reports
+      - ./insider_trade_eu/reports:/app/insider_trade_eu/reports
+      - ./insider_trade_ru/reports:/app/insider_trade_ru/reports
+      - ./insider_trade_in/reports:/app/insider_trade_in/reports
+      - ./insider_trade_cn/reports:/app/insider_trade_cn/reports
+      - ./insider_trade_za/reports:/app/insider_trade_za/reports
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

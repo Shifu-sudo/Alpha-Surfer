@@ -1,0 +1,56 @@
+strategies:
+  - name: insider_trade_us
+    market: US
+    enabled: true
+    module: insider_trade_us.strategy
+    schedule: "07:00"           # US Congressional filings daily run time (ET)
+    timezone: US/Eastern
+
+  - name: insider_trade_br
+    market: BR
+    enabled: true               # Brazil strategy (CVM filings / B3)
+    module: insider_trade_br.strategy
+    schedule: "18:00"
+    timezone: America/Sao_Paulo
+
+  - name: insider_trade_uk
+    market: UK
+    enabled: false              # UK strategy (FCA disclosures)
+    module: insider_trade_uk.strategy
+    schedule: "17:30"
+    timezone: Europe/London
+
+  - name: insider_trade_eu
+    market: EU
+    enabled: false              # EU strategy (ESMA disclosures)
+    module: insider_trade_eu.strategy
+    schedule: "18:00"
+    timezone: Europe/Brussels
+
+  - name: insider_trade_ru
+    market: RU
+    enabled: false              # Russia strategy (Interfax disclosures)
+    module: insider_trade_ru.strategy
+    schedule: "19:00"
+    timezone: Europe/Moscow
+
+  - name: insider_trade_in
+    market: IN
+    enabled: false              # India strategy (SEBI disclosures)
+    module: insider_trade_in.strategy
+    schedule: "18:30"
+    timezone: Asia/Kolkata
+
+  - name: insider_trade_cn
+    market: CN
+    enabled: false              # China strategy (SSE/SZSE disclosures)
+    module: insider_trade_cn.strategy
+    schedule: "17:00"
+    timezone: Asia/Shanghai
+
+  - name: insider_trade_za
+    market: ZA
+    enabled: false              # South Africa strategy (JSE SENS disclosures)
+    module: insider_trade_za.strategy
+    schedule: "17:00"
+    timezone: Africa/Johannesburg

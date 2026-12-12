@@ -1,0 +1,40 @@
+﻿=== CELL 4 ===
+# Set up optimal signal flags & dynamic holding periods
+
+df['flag_rule'] = ((df['committee_overlap'] == 1) & (df['clustered'] == True)).astype(int)
+df['flag_xgb'] = (((df['xgb_score'] >= 0.53) & (df['is_long'] == True)) | ((df['xgb_score'] <= 0.42) & (df['is_long'] == False))).astype(int)
+df['flag_gnn'] = (df['gnn_score'] >= 1.0).astype(int)
+df['total_flags'] = df['flag_rule'] + df['flag_xgb'] + df['flag_gnn']
+
+def get_dynamic_holding(row):
+    is_long = bool(row.get('is_long', True))
+    if is_long:
+        is_clustered = bool(row.get('clustered', False))
+        H = 45 if is_clustered else 90
+        sector = str(row.get('sector', '')).strip()
+        if sector in ['Technology', 'Healthcare']:
+            H += 30
+        elif sector in ['Financial Services', 'Industrials']:
+            H -= 30
+        pol_name = str(row.get('politician_name', '')).strip()
+        if pol_name in ['Nancy Pelosi', 'Hon. Nancy Pelosi', 'Hon. Greg Gianforte', 'Hon. Josh Gottheimer']:
+            H = max(H, 180)
+        elif pol_name in ['Cleo Fields', 'Hon. Jefferson Shreve']:
+            H = min(H, 90)
+        return max(30, min(365, H))
+    return 30
+
+df['dynamic_holding'] = df.apply(get_dynamic_holding, axis=1)
+
+# Load price caches
+unique_tickers = set(df['stock_ticker'].dropna().unique())
+unique_tickers.add('SPY')
+prices_cache = {}
+price_cache_dir = '../data/price_cache'
+for t in unique_tickers:
+    clean_tick = str(t).strip().upper()
+    cache_path = os.path.join(price_cache_dir, f'{clean_tick}.csv')
+    if os.path.exists(cache_path):
+        prices_cache[clean_tick] = pd.read_csv(cache_path, index_col='Date', parse_dates=True)
+
+print("[+] Price data and benchmarks loaded.")

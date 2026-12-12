@@ -1,0 +1,144 @@
+﻿MD[0]: # ­ƒÜÇ An Elite Quantitative Framework for Congressional Insider Alpha
+### **Proprietary Multi-Algorithm Signal Generation & Capital Rotation Strategy**
+
+---
+
+## Executive Summary
+This document outlines a institutional-grade quantitative framework that harvests systematic alpha from congressional insider disclosure filings. By converting public regulatory disclosures into real-time trading signals, the system constructs a market-neutral/directional long-short portfolio characterized by high convict
+---
+MD[1]: ## 1. Scientific Backtesting & Clairvoyancy Prevention
+
+In quantitative finance, backtests are frequently ruined by two fatal biases: **lookahead bias (clairvoyancy)** and **in-sample overfitting**. This strategy eliminates both through strict, institutional-grade controls:
+
+### A. Non-Clairvoyancy of Disclosure Timestamps
+The most common flaw in academic papers studying congressional trading is entering trades on the *transaction date* (the day the lawmaker actually bought or sold the stock). L
+---
+MD[2]: ## 2. Bipartite Networks & The Tri-Flag Signal Stack
+
+The strategy achieves high conviction by blending structural regulatory heuristics with advanced machine learning signals. A trade is scored and flagged independently by three algorithms:
+
+### Flag 1: Structural Policy Overlap & Peer Clustering (Heuristic)
+This flag triggers when structural committee data overlaps with sudden clustering behavior:
+1. **Committee Overlap**: The lawmaker sits on a congressional committee (e.g., Armed Services, E
+---
+PY[3]: import os
+import sys
+import datetime
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+# Set project root
+sys.path.append('..')
+
+from graph.construct_graph import get_graph_data
+from models.bwgnn_scorer import BWGNNAnomalyScorer
+from models.signal_scorer import InsiderSignalScorer
+
+db_path = '../data/insider_trades.db'
+csv_path = '../data/simulated_trades_raw.csv'
+
+print("[*] Processing graph construction and computing XGBoost & BWGNN scores...")
+df, edge_index, feat_tensor, scaler = get_graph_data(db_path, csv_path)
+
+bwgnn_scorer = BWGNNAnomalyScorer(model_dir='../models
+---
+PY[4]: # Set up optimal signal flags & dynamic holding periods
+
+df['flag_rule'] = ((df['committee_overlap'] == 1) & (df['clustered'] == True)).astype(int)
+df['flag_xgb'] = (((df['xgb_score'] >= 0.53) & (df['is_long'] == True)) | ((df['xgb_score'] <= 0.42) & (df['is_long'] == False))).astype(int)
+df['flag_gnn'] = (df['gnn_score'] >= 1.0).astype(int)
+df['total_flags'] = df['flag_rule'] + df['flag_xgb'] + df['flag_gnn']
+
+def get_dynamic_holding(row):
+    is_long = bool(row.get('is_long', True))
+    if is_long:
+        is_clustered = bool(row.get('clustered', False))
+        H = 45 if is_clustered else 9
+---
+MD[5]: ## 3. The Three-Layer Risk-Managed Exit & Cost Architecture
+
+Rather than using basic time-stops or trailing halts, the strategy employs a sophisticated three-layer risk-managed exit stack combined with an **institutional-grade fee drag model** (including round-trip slippage, borrow fees, and margin interest):
+
+### Layer 1: Dynamic Holding Windows
+Holding periods are determined dynamically for each trade based on sector cyclicality, politician historical holding horizons, and network clustering:
+
+---
+PY[6]: def run_portfolio_simulation(trades_df, start_date, end_date, 
+                             strategy_type='grand', base_leverage=1.5,
+                             max_allocation=1.0, fixed_size=0.01,
+                             slippage_bps=10.0, margin_rate=0.07, short_borrow_rate=0.015):
+    date_range = pd.date_range(start=start_date, end=end_date, freq='D')
+    sorted_trades = trades_df.copy()
+    sorted_trades['entry_date'] = pd.to_datetime(sorted_trades['entry_date'])
+    sorted_trades = sorted_trades.sort_values(by='entry_date')
+    
+    # Apply strategy specific filters
+    if strateg
+---
+PY[7]: # Run OOS Backtest Simulations
+df_oos = df[(df['entry_date'] >= '2023-05-18') & (df['total_flags'] >= 1)].copy()
+df_oos_all = df[(df['entry_date'] >= '2023-05-18')].copy() # All trades includes even non-flagged ones
+
+print("[*] Compiling S&P 500 Index Curve...")
+spy_prices = prices_cache['SPY']
+spy_oos = spy_prices[(spy_prices.index >= '2023-05-18') & (spy_prices.index <= '2026-05-18')].copy()
+spy_col = 'Adj Close' if 'Adj Close' in spy_oos.columns else 'Close'
+spy_normalized = 100000.0 * (spy_oos[spy_col] / spy_oos[spy_col].iloc[0])
+
+sim_full_results = {}
+
+print("[*] Simulating 1. All Trades 
+---
+PY[8]: # Plot the Ultimate Institutional Comparative Chart
+plt.figure(figsize=(15, 8), facecolor='#111111')
+ax = plt.axes()
+ax.set_facecolor('#111111')
+
+# 0. SPY Index
+plt.plot(spy_normalized.index, spy_normalized.values, label='0. S&P 500 Baseline (SPY)', color='#666666', linestyle='--', linewidth=1.8)
+
+# 1. All Trades
+plt.plot(sim_results['1. All Trades'].index, sim_results['1. All Trades'].values, label='1. All Trades (Cash Skip)', color='#4488FF', linewidth=2.0)
+
+# 2. Rules-Only
+plt.plot(sim_results['2. Rules-Only'].index, sim_results['2. Rules-Only'].values, label='2. Rules-Only (Overlap/Cluster
+---
+MD[9]: ## 3.5 Dynamic Performance Verification & Win Rate Analysis
+
+To ensure scientific integrity and eliminate any baseline assumptions or baseless assertions, we track and compute **exact individual trade-level win rates** and average trade returns across all portfolios. 
+
+Every position's entry price, exit price, dynamic holding period, exit reason (Time-Stop, Take-Profit, or Linear Alpha Rotation early exit), and realized holding period return is recorded directly. Below we compile these metrics a
+---
+PY[10]: # Calculate and verify actual win rates and metrics for each strategy
+perf_metrics = []
+
+for label, res in sim_full_results.items():
+    equity = res[0]
+    trades = res[5]
+    
+    # 1. Total and Win Rate
+    total_trades = len(trades)
+    wins = [t for t in trades if t['return'] > 0]
+    win_rate = (len(wins) / total_trades * 100.0) if total_trades > 0 else 0.0
+    avg_ret = (np.mean([t['return'] for t in trades]) * 100.0) if total_trades > 0 else 0.0
+    
+    # 2. Portfolio CAGR
+    final_val = equity.iloc[-1]
+    cagr = ((final_val / 100000.0) ** (1.0 / 3.0) - 1.0) * 100.0
+    
+    # 3. Po
+---
+MD[11]: ## 4. Production Integration & Daily Pipeline Execution
+
+The system is fully engineered for real-time daily operations. The pipeline script **`daily_signal_pipeline.py`** is configured with our top-performing $L_{\text{base}} = 1.5x$ parameter stack and runs the following cron-scheduled routines:
+
+1. **Ingestion & Enrichment**: Scrapes daily House/Senate registries, parses PDF/HTML data, maps tickers to regulatory committees, and calculates real-time peer clustering.
+2. **GNN Construction & Infe
+---
+MD[12]: ## 5. Quantitative Risk & Liquidation Assessment
+
+A major concern with leveraged portfolio strategies is the risk of margin calls and liquidation. In this framework, **the mathematical risk of liquidation is negligible** due to five structural risk-mitigation features:
+
+1. **Global Gross Leverage Ceiling**: The strategy enforces a hard aggregate ceiling of 1.5x gross exposure (`MAX_ALLOCATION = 1.5`). The brokerage account is never exposed to high-leverage margin maintenance thresholds (which ty
+---

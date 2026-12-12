@@ -1,0 +1,299 @@
+﻿=== CELL 4 (full) ===
+# Set up optimal signal flags & dynamic holding periods
+
+df['flag_rule'] = ((df['committee_overlap'] == 1) & (df['clustered'] == True)).astype(int)
+df['flag_xgb'] = (((df['xgb_score'] >= 0.53) & (df['is_long'] == True)) | ((df['xgb_score'] <= 0.42) & (df['is_long'] == False))).astype(int)
+df['flag_gnn'] = (df['gnn_score'] >= 1.0).astype(int)
+df['total_flags'] = df['flag_rule'] + df['flag_xgb'] + df['flag_gnn']
+
+def get_dynamic_holding(row):
+    is_long = bool(row.get('is_long', True))
+    if is_long:
+        is_clustered = bool(row.get('clustered', False))
+        H = 45 if is_clustered else 90
+        sector = str(row.get('sector', '')).strip()
+        if sector in ['Technology', 'Healthcare']:
+            H += 30
+        elif sector in ['Financial Services', 'Industrials']:
+            H -= 30
+        pol_name = str(row.get('politician_name', '')).strip()
+        if pol_name in ['Nancy Pelosi', 'Hon. Nancy Pelosi', 'Hon. Greg Gianforte', 'Hon. Josh Gottheimer']:
+            H = max(H, 180)
+        elif pol_name in ['Cleo Fields', 'Hon. Jefferson Shreve']:
+            H = min(H, 90)
+        return max(30, min(365, H))
+    return 30
+
+df['dynamic_holding'] = df.apply(get_dynamic_holding, axis=1)
+
+# Load price caches
+unique_tickers = set(df['stock_ticker'].dropna().unique())
+unique_tickers.add('SPY')
+prices_cache = {}
+price_cache_dir = '../data/price_cache'
+for t in unique_tickers:
+    clean_tick = str(t).strip().upper()
+    cache_path = os.path.join(price_cache_dir, f'{clean_tick}.csv')
+    if os.path.exists(cache_path):
+        prices_cache[clean_tick] = pd.read_csv(cache_path, index_col='Date', parse_dates=True)
+
+print("[+] Price data and benchmarks loaded.")
+
+=== CELL 6 (full) ===
+def run_portfolio_simulation(trades_df, start_date, end_date, 
+                             strategy_type='grand', base_leverage=1.5,
+                             max_allocation=1.0, fixed_size=0.01,
+                             slippage_bps=10.0, margin_rate=0.07, short_borrow_rate=0.015):
+    date_range = pd.date_range(start=start_date, end=end_date, freq='D')
+    sorted_trades = trades_df.copy()
+    sorted_trades['entry_date'] = pd.to_datetime(sorted_trades['entry_date'])
+    sorted_trades = sorted_trades.sort_values(by='entry_date')
+    
+    # Apply strategy specific filters
+    if strategy_type == 'rules_only':
+        sorted_trades = sorted_trades[sorted_trades['flag_rule'] == 1]
+    elif strategy_type == 'xgb_only':
+        sorted_trades = sorted_trades[sorted_trades['flag_xgb'] == 1]
+    elif strategy_type == 'gnn_only':
+        sorted_trades = sorted_trades[sorted_trades['flag_gnn'] == 1]
+        
+    active_positions = []
+    closed_trades = []
+    
+    # Trackers for total costs paid
+    total_slippage_paid = 0.0
+    total_margin_interest_paid = 0.0
+    total_short_borrow_paid = 0.0
+    
+    portfolio_value = 100000.0
+    equity = pd.Series(100000.0, index=date_range)
+    daily_weights = pd.Series(0.0, index=date_range)
+    
+    placed_count = 0
+    skipped_count = 0
+    rotated_count = 0
+    
+    for d in date_range:
+        current_portfolio = portfolio_value
+        todays_trade_volume = 0.0
+        
+        # Clean exits
+        still_active = []
+        for pos in active_positions:
+            prices_df = pos['prices']
+            col = 'Adj Close' if 'Adj Close' in prices_df.columns else 'Close'
+            day_prices = prices_df[prices_df.index == d]
+            if day_prices.empty:
+                still_active.append(pos)
+                continue
+            current_price = day_prices[col].iloc[0]
+            entry_price = pos['initial_price']
+            
+            if pos['is_long']:
+                cum_ret = (current_price / entry_price) - 1.0
+            else:
+                cum_ret = 1.0 - (current_price / entry_price)
+                
+            if d >= pos['exit_date'] or cum_ret <= -0.10:
+                closed_trades.append({
+                    'ticker': pos['ticker'],
+                    'entry_date': pos['entry_date'],
+                    'exit_date': d,
+                    'is_long': pos['is_long'],
+                    'entry_price': entry_price,
+                    'exit_price': current_price,
+                    'return': cum_ret,
+                    'exit_reason': 'SL' if cum_ret <= -0.10 else 'Time'
+                })
+                # Charge exit slippage on position dollar value
+                todays_trade_volume += pos['pos_size'] * current_portfolio
+                continue
+            still_active.append(pos)
+        active_positions = still_active
+        
+        # Entries
+        today_trades = sorted_trades[sorted_trades['entry_date'] == d]
+        for idx, row in today_trades.iterrows():
+            ticker = str(row['stock_ticker']).strip().upper()
+            total_flags = float(row['total_flags'])
+            is_long = bool(row['is_long'])
+            dynamic_h = int(row['dynamic_holding'])
+            
+            # Determine position sizing
+            if strategy_type == 'grand':
+                is_rule = row['flag_rule'] == 1
+                base_size = 0.03 if is_rule else 0.02
+                if total_flags == 1:
+                    lev_mult = base_leverage
+                elif total_flags == 2:
+                    lev_mult = base_leverage + 1.0
+                else:
+                    lev_mult = base_leverage + 2.0
+                pos_size = base_size * lev_mult * 2.0
+            elif strategy_type == 'all_trades':
+                pos_size = fixed_size
+            elif strategy_type == 'rules_only':
+                pos_size = 0.04
+            else:
+                pos_size = 0.04
+                
+            stock_price = prices_cache.get(ticker)
+            if stock_price is None or stock_price.empty: continue
+            
+            pos_prices = stock_price[stock_price.index >= d]
+            if pos_prices.empty: continue
+            initial_price = pos_prices['Adj Close'].iloc[0] if 'Adj Close' in pos_prices.columns else pos_prices['Close'].iloc[0]
+            
+            current_active_weight = sum(p['pos_size'] for p in active_positions)
+            available_cash = max_allocation - current_active_weight
+            
+            if pos_size > available_cash:
+                if strategy_type == 'grand':
+                    # Alpha depreciation rotation
+                    for p in active_positions:
+                        days_held = (d - p['entry_date']).days
+                        decay = max(0.0, 1.0 - (days_held / p['dynamic_h']))
+                        p['current_appreciation'] = p['total_flags'] * decay
+                        
+                    active_positions.sort(key=lambda x: x['current_appreciation'])
+                    
+                    freed_cash = 0.0
+                    to_remove = []
+                    for p in active_positions:
+                        if p['current_appreciation'] < total_flags:
+                            freed_cash += p['pos_size']
+                            to_remove.append(p)
+                            if (available_cash + freed_cash) >= pos_size:
+                                break
+                                
+                    if (available_cash + freed_cash) >= pos_size:
+                        for p in to_remove:
+                            prices_df = p['prices']
+                            col = 'Adj Close' if 'Adj Close' in prices_df.columns else 'Close'
+                            p_day = prices_df[prices_df.index == d]
+                            p_curr = p_day[col].iloc[0] if not p_day.empty else p['initial_price']
+                            p_entry = p['initial_price']
+                            p_ret = (p_curr / p_entry) - 1.0 if p['is_long'] else 1.0 - (p_curr / p_entry)
+                            
+                            closed_trades.append({
+                                'ticker': p['ticker'],
+                                'entry_date': p['entry_date'],
+                                'exit_date': d,
+                                'is_long': p['is_long'],
+                                'entry_price': p_entry,
+                                'exit_price': p_curr,
+                                'return': p_ret,
+                                'exit_reason': 'Rotation'
+                            })
+                            todays_trade_volume += p['pos_size'] * current_portfolio
+                            active_positions.remove(p)
+                            rotated_count += 1
+                        available_cash += freed_cash
+                    else:
+                        skipped_count += 1
+                        continue
+                else:
+                    skipped_count += 1
+                    continue
+            
+            exit_date = d + datetime.timedelta(days=dynamic_h)
+            active_positions.append({
+                'ticker': ticker,
+                'entry_date': d,
+                'exit_date': exit_date,
+                'pos_size': pos_size,
+                'is_long': is_long,
+                'total_flags': total_flags,
+                'initial_price': initial_price,
+                'prices': pos_prices,
+                'dynamic_h': dynamic_h
+            })
+            # Charge entry slippage on position dollar value
+            todays_trade_volume += pos_size * current_portfolio
+            placed_count += 1
+            
+        # Calculate daily return, weights, and accrue fees
+        if active_positions:
+            day_pcts = []
+            day_wts = []
+            short_weight = 0.0
+            for p in active_positions:
+                prices_df = p['prices']
+                col = 'Adj Close' if 'Adj Close' in prices_df.columns else 'Close'
+                idx_today = prices_df.index.get_indexer([d], method='nearest')[0]
+                if idx_today > 0:
+                    prev = prices_df[col].iloc[idx_today - 1]
+                    curr = prices_df[col].iloc[idx_today]
+                    pct = (curr / prev) - 1.0
+                    day_pcts.append(pct * (1.0 if p['is_long'] else -1.0))
+                    day_wts.append(p['pos_size'])
+                if not p['is_long']:
+                    short_weight += p['pos_size']
+            
+            if day_pcts:
+                gross_ret = sum(pct * w for pct, w in zip(day_pcts, day_wts))
+                total_weight = sum(day_wts)
+                daily_weights.loc[d] = total_weight
+                
+                # Accrue cost deductions
+                # 1. Slippage cost (10 bps on transaction volume)
+                slippage_cost = todays_trade_volume * (slippage_bps / 10000.0)
+                total_slippage_paid += slippage_cost
+                
+                # 2. Margin Interest (accrues daily on allocation > 1.0)
+                margin_borrowed = max(0.0, total_weight - 1.0) * current_portfolio
+                margin_cost = margin_borrowed * (margin_rate / 365.25)
+                total_margin_interest_paid += margin_cost
+                
+                # 3. Short Borrow Cost (accrues daily on short weight at 1.5%)
+                short_borrowed = short_weight * current_portfolio
+                short_cost = short_borrowed * (short_borrow_rate / 365.25)
+                total_short_borrow_paid += short_cost
+                
+                # Deduct all fees from portfolio net value
+                net_change = (gross_ret * current_portfolio) - slippage_cost - margin_cost - short_cost
+                portfolio_value += net_change
+                
+        equity.loc[d] = portfolio_value
+        
+    # Close any remaining active positions at end_date
+    for p in active_positions:
+        prices_df = p['prices']
+        col = 'Adj Close' if 'Adj Close' in prices_df.columns else 'Close'
+        day_prices = prices_df[prices_df.index == end_date]
+        if not day_prices.empty:
+            p_curr = day_prices[col].iloc[0]
+            exit_dt = end_date
+        else:
+            valid_prices = prices_df[prices_df.index <= end_date]
+            if not valid_prices.empty:
+                p_curr = valid_prices[col].iloc[-1]
+                exit_dt = valid_prices.index[-1]
+            else:
+                p_curr = p['initial_price']
+                exit_dt = p['entry_date']
+        p_entry = p['initial_price']
+        p_ret = (p_curr / p_entry) - 1.0 if p['is_long'] else 1.0 - (p_curr / p_entry)
+        closed_trades.append({
+            'ticker': p['ticker'],
+            'entry_date': p['entry_date'],
+            'exit_date': exit_dt,
+            'is_long': p['is_long'],
+            'entry_price': p_entry,
+            'exit_price': p_curr,
+            'return': p_ret,
+            'exit_reason': 'End'
+        })
+        
+    fee_breakdown = {
+        'slippage': total_slippage_paid,
+        'margin': total_margin_interest_paid,
+        'short_fees': total_short_borrow_paid,
+        'total': total_slippage_paid + total_margin_interest_paid + total_short_borrow_paid
+    }
+                
+    return equity, daily_weights, placed_count, skipped_count, rotated_count, closed_trades, fee_breakdown
+
+print("[+] Flexible portfolio simulator with realistic fees compiled successfully.")
+
+

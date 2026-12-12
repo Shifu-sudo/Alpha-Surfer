@@ -1,0 +1,5 @@
+Filter,Total Signals,Dynamic Win Rate (%),Dynamic Avg Return (%),Annual Growth Rate (CAGR %),Sharpe (Annualized),Max Drawdown (%)
+Filter 4 (Best Rule-Based),95,69.23,6.52,12.59,1.06,10.04
+ML Strategy (Long-Only),658,65.3,8.13,15.9,0.77,20.34
+ML Strategy (Dual Long-Short),667,65.32,8.01,16.77,0.81,20.34
+ML Strategy (Short-Only),9,66.67,-0.13,0.2,0.15,2.02
